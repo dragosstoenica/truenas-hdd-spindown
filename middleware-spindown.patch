@@ -1,0 +1,80 @@
+--- a/utils/disks_/disk_class.py
++++ b/utils/disks_/disk_class.py
+@@ -14,6 +14,9 @@
+ 
+ from .disk_io import read_gpt, wipe_disk_quick, create_gpt_partition
+ from .gpt_parts import GptPartEntry, PART_TYPES
++
++# hdd-spindown patch: needed for the standby_disks lookup below
++from middlewared.utils import MIDDLEWARE_RUN_DIR
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -303,7 +306,14 @@
+             errors="ignore",
+         )
+         if (cp.returncode & 0b11) != 0:
+-            if raise_alert:
++            # hdd-spindown patch: `smartctl -n standby` skips a disk that is in a
++            # low-power mode and exits with bit 1 set WITHOUT waking it. Treat that
++            # skip as benign so sleeping disks don't raise OSError / spam alerts.
++            low_power_skip = "-n" in cmd and (cp.returncode & 0b10) and any(
++                s in (cp.stdout + cp.stderr).upper()
++                for s in ("STANDBY", "SLEEP", "IDLE", "LOW-POWER")
++            )
++            if not low_power_skip and raise_alert:
+                 raise OSError(f"{cmd!r} failed for {self.name} ({cp.returncode!r}):\n{cp.stderr}")
+         return cp.stdout
+ 
+@@ -321,6 +331,9 @@
+         if return_json:
+             cmd.extend(["-jc"])
+ 
++        # hdd-spindown patch: never spin up a disk that is already in standby
++        cmd.extend(["-n", "standby"])
++
+         stdout = self.__run_smartctl_cmd_impl(cmd, raise_alert)
+         if return_json:
+             return json.loads(stdout)
+@@ -352,7 +365,17 @@
+             path = f"{base}/device/hwmon"
+ 
+         rv = {"temp_c": None, "crit": None}
++
++        # hdd-spindown patch: skip the hwmon/temp1_input read for disks we've put to
++        # sleep — reading temperature issues an ATA command that would wake the disk.
+         try:
++            with open(f'{MIDDLEWARE_RUN_DIR}/standby_disks', 'r') as _f:
++                if self.name in _f.read().split(','):
++                    return TempEntry(**rv)
++        except Exception:
++            pass
++
++        try:
+             with os.scandir(path) as sdir:
+                 for i in filter(
+                     lambda x: x.is_dir() and x.name.startswith("hwmon"), sdir
+--- a/alert/source/smart.py
++++ b/alert/source/smart.py
+@@ -55,7 +55,8 @@
+ 
+ class SMARTAlertSource(ThreadedAlertSource):
+     run_on_backup_node = False
+-    schedule = IntervalSchedule(timedelta(minutes=90))
++    # hdd-spindown patch: 90 -> 300 min to reduce how often SMART polling runs
++    schedule = IntervalSchedule(timedelta(minutes=300))
+ 
+     def parse_ata_smart_info(self, data: dict) -> SmartInfo:
+         ue, test_failed, sbr, ec = 0, False, 0, 0
+--- a/plugins/pool_/dataset_encryption_info.py
++++ b/plugins/pool_/dataset_encryption_info.py
+@@ -161,7 +161,8 @@
+ 
+         return results
+ 
+-    @periodic(86400)
++    # hdd-spindown patch: disable the daily key-sync job that touches pools
++    # @periodic(86400)
+     @private
+     @job(lock=lambda args: f'sync_encrypted_pool_dataset_keys_{args}')
+     def sync_db_keys(self, job, name=None):

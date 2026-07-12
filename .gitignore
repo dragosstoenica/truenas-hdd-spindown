@@ -1,0 +1,3 @@
+# runtime artifacts on the deployed copy
+backups/
+events.log
