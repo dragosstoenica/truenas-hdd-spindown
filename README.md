@@ -128,6 +128,22 @@ Each `events.log` line is Grafana/Loki-ready:
 {"ts":"2026-07-11T21:05:03Z","disk":"sda","event":"sleep","idle_min":20,"pool":"storage","power_state":"standby"}
 ```
 
+## Keeping a pool awake on purpose
+
+Working on a pool but idling longer than the timeout? Run `keep-awake.sh` in a
+tmux session on the NAS; Ctrl-C releases it:
+
+```bash
+./keep-awake.sh                    # help: lists spinning pools + timeout from conf
+./keep-awake.sh storage            # poke storage every IDLE_TIMEOUT/2 minutes
+./keep-awake.sh storage backup 5   # poke both every 5 minutes
+```
+
+Every interval it rewrites a small `.keep-awake` file on the pool (in an
+auto-detected writable dataset) and `sync -f`s it, forcing a ZFS transaction
+commit — real disk I/O the daemon sees as activity. On Ctrl-C the file is
+removed and the pool spins down normally after the idle timeout.
+
 ## Checklist: other things that keep HDDs awake
 
 This project only fixes TrueNAS's own SMART/temperature polling. Anything else
